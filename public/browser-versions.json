@@ -1,17 +1,17 @@
 {
-  "updated": "2026-12-04",
+  "updated": "2026-12-09",
   "note": "Latest stable major versions, refreshed by tools/update-browser-versions.mjs. The server also refreshes this in memory; see /api/browser-versions.",
   "latest": {
     "Chrome": 159,
     "Edge": 158,
-    "Firefox": 161,
+    "Firefox": 162,
     "Opera": 141,
     "Safari": 27
   },
   "full": {
     "Chrome": "159.0.8154.59",
     "Edge": "158.0.4370.61",
-    "Firefox": "161.0.1",
+    "Firefox": "162.0",
     "Opera": "141.0.6089.55",
     "Safari": "27.2"
   }
