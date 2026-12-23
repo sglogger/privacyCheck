@@ -261,7 +261,7 @@ With `LOG_REQUESTS` on (default), the container writes to stdout (→ `docker lo
 **Exec audit** — every server-side command, who triggered it and as which OS user:
 
 ```text
-203.0.113.5 - - [01/Jun/2026:19:14:30 +0000] EXEC (as node) sudo -n nmap -O … 203.0.113.5 via=172.18.0.9
+203.0.113.5 - - [01/Jun/2026:19:14:30 +0000] EXEC (as node) sudo -n /usr/local/bin/nmap-osdetect 203.0.113.5 via=172.18.0.9
 ```
 
 **Client public IP** — the browser's own public IP (can differ from what the server sees behind NAT/VPN):
@@ -322,8 +322,11 @@ with the address and reverse-DNS stripped.
   probe abuse are the per-IP rate limiter and the server-derived, validated
   probe target described above.
 - Runs as the **non-root** `node` user. `traceroute` works via a file capability
-  (`setcap cap_net_raw`); `nmap` is allowed via a narrow passwordless `sudo` rule
-  that lets `node` run **only** `/usr/bin/nmap`. Everything degrades gracefully
+  (`setcap cap_net_raw`); `nmap` runs via a narrow passwordless `sudo` rule
+  that lets `node` run **only** the wrapper `/usr/local/bin/nmap-osdetect`
+  ([bin/nmap-osdetect](bin/nmap-osdetect)). The wrapper fixes every nmap option
+  and accepts a single IP-shaped argument, so options such as `--script` (which
+  would run code as root) can't be passed. Everything degrades gracefully
   if raw sockets aren't available.
 - Thanks to [Anupam Mediratta](https://github.com/anupamme) for reporting
   ([#2](https://github.com/sglogger/privacyCheck/issues/2)) that `/api/dns`

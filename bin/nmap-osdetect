@@ -1,0 +1,17 @@
+#!/bin/sh
+# Root-run wrapper for the /api/osdetect probe. sudoers allows the app user to
+# run only this script, never nmap itself: every nmap option is fixed here, and
+# the single argument must look like an IP address (no leading "-"), so a
+# caller cannot pass flags such as --script that would run code as root.
+set -eu
+if [ "$#" -ne 1 ]; then
+  echo "usage: nmap-osdetect <ip>" >&2
+  exit 2
+fi
+case "$1" in
+  "" | -* | *[!0-9A-Fa-f:.]*)
+    echo "nmap-osdetect: invalid target" >&2
+    exit 2
+    ;;
+esac
+exec /usr/bin/nmap -O -Pn --osscan-guess --max-retries 1 --host-timeout 30s "$1"

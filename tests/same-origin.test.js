@@ -68,3 +68,17 @@ test("no Sec-Fetch-Site, Origin or Referer is allowed (stripped Referer, curl)",
   assert.equal(blocked, false);
   assert.equal(res.statusCode, null);
 });
+
+test("Sec-Fetch-Site same-site from a sibling subdomain is rejected", () => {
+  const { blocked, res } = check(makeReq({ "sec-fetch-site": "same-site", origin: "https://evil.example.com" }));
+  assert.equal(blocked, true);
+  assert.equal(res.statusCode, 403);
+});
+
+test("Sec-Fetch-Site same-site without Origin or Referer is rejected", () => {
+  assert.equal(check(makeReq({ "sec-fetch-site": "same-site" })).blocked, true);
+});
+
+test("Sec-Fetch-Site same-site naming this host is allowed", () => {
+  assert.equal(check(makeReq({ "sec-fetch-site": "same-site", origin: "https://example.com" })).blocked, false);
+});

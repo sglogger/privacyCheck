@@ -108,7 +108,7 @@ app.use(express.json({ limit: "16kb" }));
 // Normalize the IPv4-mapped IPv6 form (::ffff:1.2.3.4) to plain IPv4.
 function normalizeIp(ip) {
   if (!ip) return ip;
-  return ip.startsWith("::ffff:") ? ip.slice(7) : ip;
+  return /^::ffff:\d/i.test(ip) ? ip.slice(7) : ip;
 }
 
 // Timestamp in Apache log format: [dd/Mon/yyyy:HH:mm:ss +ZZZZ]
@@ -132,21 +132,25 @@ function isValidIp(ip) {
   return net.isIP(normalizeIp(ip)) !== 0;
 }
 
+// Non-public ranges, checked with net.BlockList rather than string prefixes so
+// every spelling of an address matches: 127.0.0.2, ::FFFF:7f00:1 or the fully
+// expanded 0:0:0:0:0:ffff:7f00:1 (IPv4 rules also match IPv4-mapped IPv6).
+const NON_PUBLIC = new net.BlockList();
+for (const [net4, bits] of [
+  ["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8],
+  ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.0.0.0", 24], ["192.168.0.0", 16],
+  ["198.18.0.0", 15], ["224.0.0.0", 4], ["240.0.0.0", 4],
+]) NON_PUBLIC.addSubnet(net4, bits, "ipv4");
+for (const [net6, bits] of [
+  ["::", 128], ["::1", 128], ["fc00::", 7], ["fe80::", 10], ["ff00::", 8],
+]) NON_PUBLIC.addSubnet(net6, bits, "ipv6");
+
 function isPrivateOrLocal(ip) {
   if (!ip) return true;
   const v = normalizeIp(ip);
-  return (
-    v === "127.0.0.1" ||
-    v === "::1" ||
-    v === "localhost" ||
-    v.startsWith("10.") ||
-    v.startsWith("192.168.") ||
-    v.startsWith("169.254.") ||
-    /^172\.(1[6-9]|2\d|3[01])\./.test(v) ||
-    v.startsWith("fc") ||
-    v.startsWith("fd") ||
-    v.startsWith("fe80")
-  );
+  const fam = net.isIP(v);
+  if (fam === 0) return v === "localhost";
+  return NON_PUBLIC.check(v, fam === 4 ? "ipv4" : "ipv6");
 }
 
 // --- IPv4 CIDR matching, used to mask configured "boring" leading hops ---
@@ -243,7 +247,9 @@ function isValidHostname(h) {
   if (typeof h !== "string" || h.length === 0 || h.length > 253) return false;
   // Reject IP literals and reserved suffixes (.local/.localhost/.internal): never
   // a public visitor's PTR name, and the only way to enumerate a split-horizon resolver.
-  if (net.isIP(h) || /\.(local|localhost|internal)$/i.test(h)) return false;
+  // The suffix check tolerates a trailing root dot ("x.internal.") so the
+  // fully qualified spelling can't slip past it.
+  if (net.isIP(h) || /\.(local|localhost|internal)\.?$/i.test(h)) return false;
   return /^(?=.{1,253}$)([a-z0-9_-]{1,63})(\.[a-z0-9_-]{1,63})+\.?$/i.test(h);
 }
 
@@ -1110,7 +1116,8 @@ app.get("/api/portscan", async (req, res) => {
 });
 
 // Active OS detection via nmap. nmap insists on euid==0 (it ignores file caps),
-// so we invoke it through sudo (a tight NOPASSWD rule limits node to nmap only).
+// so we invoke it through sudo. The NOPASSWD rule allows only the fixed-argument
+// wrapper bin/nmap-osdetect, never nmap itself.
 // Degrades to the passive UA guess if sudo/nmap/raw sockets aren't available.
 app.get("/api/osdetect", async (req, res) => {
   if (requireSameOriginBrowserRequest(req, res)) return;
@@ -1122,8 +1129,10 @@ app.get("/api/osdetect", async (req, res) => {
   }
   try {
     // execFile + arg array: no shell, so the IP can't break out into a command.
-    const nmapArgs = ["sudo", "-n", "nmap", "-O", "-Pn", "--osscan-guess", "--max-retries", "1", "--host-timeout", "30s", tgt.ip];
-    logExec(req, nmapArgs); // note: sudo elevates nmap to root (see Dockerfile sudoers rule)
+    // The wrapper fixes nmap's options and accepts only the target, so sudo
+    // never hands root an attacker-chosen flag such as --script.
+    const nmapArgs = ["sudo", "-n", "/usr/local/bin/nmap-osdetect", tgt.ip];
+    logExec(req, nmapArgs); // note: sudo elevates the wrapper to root (see Dockerfile sudoers rule)
     const { stdout } = await execFileAsync(nmapArgs[0], nmapArgs.slice(1), { timeout: 40000 });
     res.json({ available: true, target: tgt.ip, note: tgt.note, passive: osGuess(req), nmap: stdout });
   } catch (err) {
@@ -1156,7 +1165,7 @@ app.get("/api/rdns", async (req, res) => {
 // Forward DNS records for a validated hostname (the client's reverse-DNS name).
 app.get("/api/dns", async (req, res) => {
   if (lookupLimited(req, res)) return;
-  const host = String(req.query.host || "").trim().toLowerCase().replace(/\.$/, "");
+  const host = String(req.query.host || "").trim().toLowerCase().replace(/\.+$/, "");
   if (!isValidHostname(host)) {
     return res.json({ available: false, reason: "invalid or missing hostname" });
   }
@@ -1188,9 +1197,13 @@ app.post("/api/clientreport", async (req, res) => {
   if (!b || typeof b !== "object" || Array.isArray(b)) return;
 
   // ── Sanitizers ────────────────────────────────────────────────────────────
+  // Only primitives are converted: String()/Number() on an attacker-built object
+  // (e.g. {"toString":null,"valueOf":null}) throws, and a throw here would be an
+  // unhandled rejection that terminates the process.
+  const isPrim = (v) => v === null || (typeof v !== "object" && typeof v !== "function");
   const clip  = (v, max = 200) =>
-    typeof v === "string" ? v.slice(0, max) : v != null ? String(v).slice(0, max) : null;
-  const num   = (v) => (Number.isFinite(Number(v)) ? Number(v) : null);
+    typeof v === "string" ? v.slice(0, max) : v != null && isPrim(v) ? String(v).slice(0, max) : null;
+  const num   = (v) => (isPrim(v) && typeof v !== "symbol" && Number.isFinite(Number(v)) ? Number(v) : null);
   const bool  = (v) => (v === true || v === false ? v : null);
   const obj   = (v) => (v && typeof v === "object" && !Array.isArray(v)) ? v : {};
   const strArr= (v, maxItems = 60, maxLen = 80) =>
